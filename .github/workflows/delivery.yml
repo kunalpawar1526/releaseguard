@@ -13,7 +13,7 @@ jobs:
     outputs:
       image_id: ${{ steps.build.outputs.image_id }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - run: python3 -m unittest -v
@@ -26,7 +26,7 @@ jobs:
           curl --retry 8 --retry-connrefused -fsS -d '{}' "$url"
           python3 probes.py "$url"
           docker save releaseguard:tested | gzip > image.tar.gz
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:
           name: tested-image
@@ -47,16 +47,16 @@ jobs:
       URI: ${{ vars.ECR_URI }}
       EXPECTED: ${{ needs.verify.outputs.image_id }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: tested-image
       - run: |
           docker load -i image.tar.gz
           test "$(docker image inspect -f '{{.Id}}' releaseguard:tested)" = "$EXPECTED"
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: aws-actions/configure-aws-credentials@v6.3.3
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ap-south-1
