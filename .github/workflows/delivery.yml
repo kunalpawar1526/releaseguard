@@ -1,0 +1,71 @@
+name: ReleaseGuard
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    outputs:
+      image_id: ${{ steps.build.outputs.image_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest -v
+      - id: build
+        run: |
+          docker build --platform linux/amd64 --provenance=false -t releaseguard:tested .
+          echo "image_id=$(docker image inspect -f '{{.Id}}' releaseguard:tested)" >> "$GITHUB_OUTPUT"
+          docker run -d --name test-api -p 127.0.0.1:9000:8080 releaseguard:tested
+          url=http://127.0.0.1:9000/2015-03-31/functions/function/invocations
+          curl --retry 8 --retry-connrefused -fsS -d '{}' "$url"
+          python3 probes.py "$url"
+          docker save releaseguard:tested | gzip > image.tar.gz
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          name: tested-image
+          path: image.tar.gz
+          retention-days: 1
+  deploy:
+    needs: verify
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.AWS_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: releaseguard-live
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      URI: ${{ vars.ECR_URI }}
+      EXPECTED: ${{ needs.verify.outputs.image_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: tested-image
+      - run: |
+          docker load -i image.tar.gz
+          test "$(docker image inspect -f '{{.Id}}' releaseguard:tested)" = "$EXPECTED"
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ap-south-1
+      - run: |
+          set -euo pipefail
+          aws ecr get-login-password | docker login --username AWS --password-stdin "${URI%%/*}"
+          tag="$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker tag releaseguard:tested "$URI:$tag"
+          docker push "$URI:$tag"
+          digest=$(aws ecr describe-images --repository-name releaseguard --image-ids imageTag="$tag" --query 'imageDetails[0].imageDigest' --output text)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          python3 release.py "$URI@$digest"
